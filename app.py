@@ -91,7 +91,7 @@ def run_flask():
     app.run(host='0.0.0.0', port=port)
 
 # --- Запуск ---
-if name == "main":
+  if __name__ == "__main__":
     t = Thread(target=run_flask)
     t.start()
     print("Bot started...")
