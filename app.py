@@ -70,7 +70,7 @@ def parse_all_groups():
                 continue
         if not current_group:
             continue
-        if "№ пары" in line or "Предмет" in line or "Преподаватель" in line:
+            if "№ пары" in line or "Предмет" in line or "Преподаватель" in line or "Группа" in line:
             continue
         parts = re.split(r'\s+\d{1,2}\s+', line)
         clean_line = parts[0].strip()
