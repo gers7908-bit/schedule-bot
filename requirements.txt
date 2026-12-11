@@ -2,3 +2,4 @@ aiogram
 pdfplumber
 requests
 flask
+aiosqlite
