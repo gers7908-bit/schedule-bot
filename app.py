@@ -80,7 +80,7 @@ async def cmd_today(message: Message):
         await message.answer(f"Ошибка: {e}")
 
 # --- Веб-сервер для хостинга ---
-app = Flask(name)
+app = Flask(__name__)
 
 @app.route('/')
 def home():
