@@ -1,4 +1,4 @@
-import os, re, asyncio, requests
+import os, re, asyncio, requests, time
 from datetime import datetime, timedelta
 import pdfplumber
 from aiogram import Bot, Dispatcher, F
@@ -16,6 +16,7 @@ DB_FILE = "users.db"
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 
+# --- База данных ---
 async def init_db():
     async with aiosqlite.connect(DB_FILE) as db:
         await db.execute("CREATE TABLE IF NOT EXISTS users (user_id INTEGER PRIMARY KEY, group_name TEXT)")
@@ -32,26 +33,33 @@ async def get_user_group(user_id):
             row = await cursor.fetchone()
             return row[0] if row else None
 
+# --- Парсинг ---
 def download_pdf():
-    try:
-        response = requests.get(PDF_URL, timeout=10)
-        response.raise_for_status()
-        with open(PDF_FILE, 'wb') as f:
-            f.write(response.content)
-        return True
-    except Exception as e:
-        print(f"Ошибка скачивания: {e}")
-        return False
+    # Делаем 3 попытки скачать файл с паузой в 2 секунды
+    for attempt in range(3):
+        try:
+            response = requests.get(PDF_URL, timeout=15)
+            response.raise_for_status()
+            with open(PDF_FILE, 'wb') as f:
+                f.write(response.content)
+            return True
+        except Exception as e:
+            print(f"Попытка {attempt + 1} не удалась: {e}")
+            if attempt < 2:
+                time.sleep(2)
+    return False
 
 def parse_all_groups():
     if not os.path.exists(PDF_FILE):
         return {}
+    
     text = ""
     with pdfplumber.open(PDF_FILE) as pdf:
         for page in pdf.pages:
             page_text = page.extract_text()
             if page_text:
                 text += page_text + "\n"
+                
     lines = text.split('\n')
     groups = {}
     current_group = None
@@ -61,27 +69,38 @@ def parse_all_groups():
     for line in lines:
         match = group_pattern.search(line)
         if match:
-            if current_group:
+            if current_group and current_group not in groups:
                 groups[current_group] = schedule
+            
             current_group = match.group(1).replace(" ", "-")
-            schedule = []
+            # Если группа уже есть в словаре, мы к ней дописываем (чтобы не перезаписать)
+            if current_group in groups:
+                schedule = groups[current_group]
+            else:
+                schedule = []
+                
             line = line[match.end():].strip()
             if not line:
                 continue
+
         if not current_group:
             continue
-            if "№ пары" in line or "Предмет" in line or "Преподаватель" in line or "Группа" in line:
-                continue
+            
+        if "№ пары" in line or "Предмет" in line or "Преподаватель" in line or "Группа" in line:
+            continue
+            
         parts = re.split(r'\s+\d{1,2}\s+', line)
         clean_line = parts[0].strip()
+        
         if len(clean_line) > 3 and not clean_line.isdigit():
             schedule.append(clean_line)
-    if current_group:
+
+    if current_group and current_group not in groups:
         groups[current_group] = schedule
+        
     return groups
 
 def get_group_keyboard():
-    # Возвращает клавиатуру со всеми группами
     if not download_pdf():
         return None
     
@@ -100,6 +119,7 @@ def get_group_keyboard():
         buttons.append(row)
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
+# --- Хэндлеры ---
 @dp.message(Command("start"))
 async def cmd_start(message: Message):
     await message.answer("Привет! Я бот расписания. Напиши /today, чтобы получить расписание.")
@@ -114,7 +134,7 @@ async def cmd_setgroup(message: Message):
     await message.answer("⏳ Скачиваю PDF и ищу все группы...")
     keyboard = get_group_keyboard()
     if not keyboard:
-        await message.answer("❌ Не удалось найти группы в PDF.")
+        await message.answer("❌ Не удалось скачать файл с сайта колледжа или найти группы. Попробуй позже.")
         return
     await message.answer("Выбери свою группу:", reply_markup=keyboard)
 
@@ -134,7 +154,7 @@ async def cmd_today(message: Message):
         
     await message.answer("⏳ Скачиваю свежий PDF...")
     if not download_pdf():
-        await message.answer("❌ Не удалось скачать файл.")
+        await message.answer("❌ Не удалось скачать файл с сайта колледжа. Сайт может лежать. Попробуй позже.")
         return
         
     groups_dict = parse_all_groups()
@@ -151,7 +171,6 @@ async def cmd_today(message: Message):
     date_str = tomorrow.strftime("%d.%m.%Y")
     result = f"📅 <b>Расписание для {user_group} на завтра ({date_str})</b>\n\n" + "\n".join(schedule)
     
-    # Создаем кнопку "Сменить группу"
     change_btn = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="🔄 Сменить группу", callback_data="change_group")]
     ])
@@ -163,12 +182,12 @@ async def on_change_group(call: CallbackQuery):
     await call.message.edit_text("⏳ Скачиваю PDF и ищу все группы...")
     keyboard = get_group_keyboard()
     if not keyboard:
-        await call.message.edit_text("❌ Не удалось найти группы в PDF.")
+        await call.message.edit_text("❌ Не удалось скачать файл с сайта колледжа. Попробуй позже.")
         return
     await call.message.edit_text("Выбери свою группу:", reply_markup=keyboard)
     await call.answer()
 
-# --- Веб-сервер и запуск ---
+# --- Веб-сервер ---
 app = Flask(__name__)
 
 @app.route('/')
