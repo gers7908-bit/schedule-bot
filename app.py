@@ -16,7 +16,6 @@ DB_FILE = "users.db"
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 
-# --- Работа с базой данных ---
 async def init_db():
     async with aiosqlite.connect(DB_FILE) as db:
         await db.execute("CREATE TABLE IF NOT EXISTS users (user_id INTEGER PRIMARY KEY, group_name TEXT)")
@@ -33,7 +32,6 @@ async def get_user_group(user_id):
             row = await cursor.fetchone()
             return row[0] if row else None
 
-# --- Скачивание и парсинг ---
 def download_pdf():
     try:
         response = requests.get(PDF_URL, timeout=10)
@@ -46,61 +44,62 @@ def download_pdf():
         return False
 
 def parse_all_groups():
-    """Парсит все группы из PDF и возвращает словарь {группа: расписание}"""
     if not os.path.exists(PDF_FILE):
         return {}
-    
     text = ""
     with pdfplumber.open(PDF_FILE) as pdf:
         for page in pdf.pages:
             page_text = page.extract_text()
             if page_text:
                 text += page_text + "\n"
-                
     lines = text.split('\n')
     groups = {}
     current_group = None
     schedule = []
-
-    # Ищем заголовки групп, например "Группа М-11" или "Группа ОС-11"
     group_pattern = re.compile(r"Группа\s*([А-ЯA-Z]{1,3}[-\s]?\d{2})")
 
     for line in lines:
-        # Проверяем, не началась ли новая группа в этой строке
         match = group_pattern.search(line)
         if match:
-            # Сохраняем предыдущую группу, если она была
             if current_group:
                 groups[current_group] = schedule
-            
-            # Берем новую группу
             current_group = match.group(1).replace(" ", "-")
             schedule = []
-            
-            # Берем остаток строки (вдруг там сразу пары)
             line = line[match.end():].strip()
             if not line:
                 continue
-
         if not current_group:
             continue
-            
         if "№ пары" in line or "Предмет" in line or "Преподаватель" in line:
             continue
-            
-        # Берем только левую часть строки (до второго номера пары)
         parts = re.split(r'\s+\d{1,2}\s+', line)
         clean_line = parts[0].strip()
-        
         if len(clean_line) > 3 and not clean_line.isdigit():
             schedule.append(clean_line)
-
     if current_group:
         groups[current_group] = schedule
-        
     return groups
 
-# --- Хэндлеры бота ---
+def get_group_keyboard():
+    # Возвращает клавиатуру со всеми группами
+    if not download_pdf():
+        return None
+    
+    groups_dict = parse_all_groups()
+    if not groups_dict:
+        return None
+        
+    buttons = []
+    row = []
+    for g in sorted(groups_dict.keys()):
+        row.append(InlineKeyboardButton(text=g, callback_data=f"setgrp_{g}"))
+        if len(row) == 3:
+            buttons.append(row)
+            row = []
+    if row:
+        buttons.append(row)
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
 @dp.message(Command("start"))
 async def cmd_start(message: Message):
     await message.answer("Привет! Я бот расписания. Напиши /today, чтобы получить расписание.")
@@ -113,27 +112,10 @@ async def cmd_start(message: Message):
 @dp.message(Command("setgroup"))
 async def cmd_setgroup(message: Message):
     await message.answer("⏳ Скачиваю PDF и ищу все группы...")
-    if not download_pdf():
-        await message.answer("❌ Не удалось скачать файл.")
+    keyboard = get_group_keyboard()
+    if not keyboard:
+        await message.answer("❌ Не удалось найти группы в PDF.")
         return
-    
-    groups_dict = parse_all_groups()
-    if not groups_dict:
-        await message.answer("Не удалось найти группы в PDF.")
-        return
-        
-    buttons = []
-    # Создаем кнопки по 3 в ряд
-    row = []
-    for g in sorted(groups_dict.keys()):
-        row.append(InlineKeyboardButton(text=g, callback_data=f"setgrp_{g}"))
-        if len(row) == 3:
-            buttons.append(row)
-            row = []
-    if row:
-        buttons.append(row)
-        
-    keyboard = InlineKeyboardMarkup(inline_keyboard=buttons)
     await message.answer("Выбери свою группу:", reply_markup=keyboard)
 
 @dp.callback_query(F.data.startswith("setgrp_"))
@@ -168,7 +150,23 @@ async def cmd_today(message: Message):
     tomorrow = datetime.now() + timedelta(days=1)
     date_str = tomorrow.strftime("%d.%m.%Y")
     result = f"📅 <b>Расписание для {user_group} на завтра ({date_str})</b>\n\n" + "\n".join(schedule)
-    await message.answer(result, parse_mode="HTML")
+    
+    # Создаем кнопку "Сменить группу"
+    change_btn = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🔄 Сменить группу", callback_data="change_group")]
+    ])
+    
+    await message.answer(result, parse_mode="HTML", reply_markup=change_btn)
+
+@dp.callback_query(F.data == "change_group")
+async def on_change_group(call: CallbackQuery):
+    await call.message.edit_text("⏳ Скачиваю PDF и ищу все группы...")
+    keyboard = get_group_keyboard()
+    if not keyboard:
+        await call.message.edit_text("❌ Не удалось найти группы в PDF.")
+        return
+    await call.message.edit_text("Выбери свою группу:", reply_markup=keyboard)
+    await call.answer()
 
 # --- Веб-сервер и запуск ---
 app = Flask(__name__)
