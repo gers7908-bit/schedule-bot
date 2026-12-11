@@ -71,7 +71,7 @@ def parse_all_groups():
         if not current_group:
             continue
             if "№ пары" in line or "Предмет" in line or "Преподаватель" in line or "Группа" in line:
-            continue
+                continue
         parts = re.split(r'\s+\d{1,2}\s+', line)
         clean_line = parts[0].strip()
         if len(clean_line) > 3 and not clean_line.isdigit():
